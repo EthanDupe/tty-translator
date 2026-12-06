@@ -1,140 +1,161 @@
+param(
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$Args
+)
+
 $Headers = @{ 'User-Agent' = 'tty-reader/1.0' }
+$HistoryFile = Join-Path $HOME ".tty-reader-history"
 $History = [System.Collections.Generic.List[string]]::new()
 $LastHnUrls = @()
+$LastOutput = ""
 
-Write-Host "tty-reader v0.3" -ForegroundColor Cyan
-Write-Host "type 'help' for commands, 'exit' to quit" -ForegroundColor DarkGray
+if (Test-Path $HistoryFile) {
+    Get-Content -Path $HistoryFile -ErrorAction SilentlyContinue | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Last 50 | ForEach-Object { $History.Add($_) }
+}
+
+function Save-History {
+    if ($History.Count -gt 50) { $History.RemoveRange(0, $History.Count - 50) }
+    Set-Content -Path $HistoryFile -Value $History -ErrorAction SilentlyContinue
+}
+
+function Invoke-TtyCommand {
+    param([string]$Raw)
+    if ([string]::IsNullOrWhiteSpace($Raw)) { return $true }
+    $Trimmed = $Raw.Trim()
+    if ($Trimmed -eq "!!") {
+        if ($History.Count -eq 0) { Write-Host "no history yet." -ForegroundColor DarkGray; return $true }
+        $Trimmed = $History[$History.Count - 1]
+        Write-Host "-> $Trimmed" -ForegroundColor DarkGray
+    }
+    $Parts = $Trimmed -split "\s+", 2
+    $Cmd = $Parts[0].ToLower()
+    $Arg = if ($Parts.Count -gt 1) { $Parts[1].Trim() } else { "" }
+    if ($Cmd -eq "exit" -or $Cmd -eq "quit") { return $false }
+    if ($Cmd -eq "clear") { Clear-Host; return $true }
+    if ($Cmd -eq "help") {
+        $HelpItems = @(
+            @("wiki <topic>",          "wikipedia summary"),
+            @("hn",                    "top 5 hacker news stories"),
+            @("open <1-5>",            "open story url from last hn"),
+            @("tr [from] <to> <text>", "translate text (default from: en, or auto)"),
+            @("tr langs",              "list common language codes"),
+            @("weather <city>",        "current weather (e.g. weather Tokyo)"),
+            @("define <word>",         "dictionary definition"),
+            @("copy",                  "copy last output to clipboard"),
+            @("!!",                    "repeat last command"),
+            @("history [clear]",       "show or clear command history"),
+            @("clear / exit",          "clear screen / quit")
+        )
+        foreach ($Item in $HelpItems) {
+            Write-Host ("  {0,-24} " -f $Item[0]) -NoNewline -ForegroundColor Yellow
+            Write-Host $Item[1] -ForegroundColor Gray
+        }
+        return $true
+    }
+    if ($Cmd -eq "history") {
+        if ($Arg.ToLower() -eq "clear") { $History.Clear(); if (Test-Path $HistoryFile) { Remove-Item $HistoryFile -ErrorAction SilentlyContinue }; Write-Host "history cleared." -ForegroundColor DarkGray; return $true }
+        if ($History.Count -eq 0) { Write-Host "no history yet." -ForegroundColor DarkGray }
+        else { for ($i = 0; $i -lt $History.Count; $i++) { Write-Host "$($i + 1). $($History[$i])" } }
+        return $true
+    }
+    if ($Cmd -eq "copy") {
+        if ([string]::IsNullOrEmpty($script:LastOutput)) { Write-Host "nothing to copy yet." -ForegroundColor DarkGray; return $true }
+        try { Set-Clipboard -Value $script:LastOutput -ErrorAction Stop; Write-Host "copied." -ForegroundColor DarkGray }
+        catch { Write-Host "clipboard unavailable: $($_.Exception.Message)" -ForegroundColor Yellow }
+        return $true
+    }
+    if ($History.Count -eq 0 -or $History[$History.Count - 1] -ne $Trimmed) { $History.Add($Trimmed); Save-History }
+    if ($Cmd -eq "wiki") {
+        if (-not $Arg) { Write-Host "usage: wiki <topic>" -ForegroundColor Red; return $true }
+        $Slug = [uri]::EscapeDataString(($Arg -replace "\s+", "_"))
+        try {
+            $Res = Invoke-RestMethod -Uri "https://en.wikipedia.org/api/rest_v1/page/summary/$Slug" -Headers $Headers
+            Write-Host $Res.title -ForegroundColor Cyan
+            Write-Host $Res.extract
+            $script:LastOutput = "$($Res.title)`n$($Res.extract)"
+        } catch { Write-Host "wiki lookup failed: $($_.Exception.Message)" -ForegroundColor Red }
+        return $true
+    }
+    if ($Cmd -eq "hn") {
+        try {
+            $Ids = (Invoke-RestMethod -Uri "https://hacker-news.firebaseio.com/v0/topstories.json" -Headers $Headers)[0..4]
+            $script:LastHnUrls = @(); $Lines = [System.Collections.Generic.List[string]]::new()
+            for ($i = 0; $i -lt $Ids.Count; $i++) {
+                $Item = Invoke-RestMethod -Uri "https://hacker-news.firebaseio.com/v0/item/$($Ids[$i]).json" -Headers $Headers
+                $Url = if ($Item.url) { $Item.url } else { "https://news.ycombinator.com/item?id=$($Item.id)" }
+                $script:LastHnUrls += $Url; $TitleLine = "{0}. {1}" -f ($i + 1), $Item.title
+                Write-Host $TitleLine -ForegroundColor Cyan; Write-Host "   $Url" -ForegroundColor DarkGray
+                $Lines.Add($TitleLine); $Lines.Add("   $Url")
+            }
+            $script:LastOutput = $Lines -join "`n"
+        } catch { Write-Host "hn fetch failed: $($_.Exception.Message)" -ForegroundColor Red }
+        return $true
+    }
+    if ($Cmd -eq "open") {
+        if ($Arg -notmatch "^[1-5]$") { Write-Host "usage: open <1-5>" -ForegroundColor Red; return $true }
+        $Idx = [int]$Arg - 1
+        if ($Idx -ge $script:LastHnUrls.Count) { Write-Host "run hn first." -ForegroundColor DarkGray; return $true }
+        $Target = $script:LastHnUrls[$Idx]; Write-Host "opening $Target" -ForegroundColor DarkGray
+        if ($IsLinux) { Start-Process xdg-open $Target -ErrorAction SilentlyContinue } elseif ($IsMacOS) { Start-Process open $Target -ErrorAction SilentlyContinue } else { Start-Process $Target }
+        return $true
+    }
+    if ($Cmd -eq "tr") {
+        if ($Arg.ToLower() -eq "langs") {
+            Write-Host "  en (English), es (Spanish), fr (French), de (German), ja (Japanese)" -ForegroundColor Gray
+            Write-Host "  ko (Korean), zh (Chinese), pt (Portuguese), ru (Russian), it (Italian)" -ForegroundColor Gray
+            return $true
+        }
+        $TrParts = $Arg -split "\s+", 3
+        if ($TrParts.Count -lt 2) { Write-Host "usage: tr [from] <to> <text> | tr langs" -ForegroundColor Red; return $true }
+        if ($TrParts.Count -eq 3 -and $TrParts[0] -match "^(auto|[a-zA-Z]{2}(-[a-zA-Z]{2})?)$" -and $TrParts[1] -match "^[a-zA-Z]{2}(-[a-zA-Z]{2})?$") {
+            $From = $TrParts[0].ToLower(); $To = $TrParts[1].ToLower(); $RawText = $TrParts[2]
+        } else { $From = "en"; $To = $TrParts[0].ToLower(); $RawText = ($Arg -split "\s+", 2)[1] }
+        $Text = [uri]::EscapeDataString($RawText)
+        try {
+            if ($From -eq "auto") {
+                $Res = Invoke-RestMethod -Uri "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$To&dt=t&q=$Text" -Headers $Headers
+                $Translated = ($Res[0] | ForEach-Object { $_[0] }) -join ""
+            } else {
+                $Res = Invoke-RestMethod -Uri "https://api.mymemory.translated.net/get?q=$Text&langpair=$From|$To" -Headers $Headers
+                $Translated = $Res.responseData.translatedText
+            }
+            Write-Host $Translated; $script:LastOutput = $Translated
+        } catch { Write-Host "translate failed: $($_.Exception.Message)" -ForegroundColor Red }
+        return $true
+    }
+    if ($Cmd -eq "weather") {
+        if (-not $Arg) { Write-Host "usage: weather <city>" -ForegroundColor Red; return $true }
+        $City = [uri]::EscapeDataString($Arg)
+        try {
+            $Res = Invoke-RestMethod -Uri "https://wttr.in/${City}?format=3" -Headers $Headers
+            $Out = $Res.Trim(); Write-Host $Out; $script:LastOutput = $Out
+        } catch { Write-Host "weather failed: $($_.Exception.Message)" -ForegroundColor Red }
+        return $true
+    }
+    if ($Cmd -eq "define") {
+        if (-not $Arg) { Write-Host "usage: define <word>" -ForegroundColor Red; return $true }
+        $Word = [uri]::EscapeDataString($Arg)
+        try {
+            $Res = Invoke-RestMethod -Uri "https://api.dictionaryapi.dev/api/v2/entries/en/$Word" -Headers $Headers
+            $Meaning = $Res[0].meanings[0]; $Head = "$($Res[0].word) ($($Meaning.partOfSpeech))"; $Body = "  $($Meaning.definitions[0].definition)"
+            Write-Host $Head -ForegroundColor Cyan; Write-Host $Body; $script:LastOutput = "$Head`n$Body"
+        } catch { Write-Host "define failed: $($_.Exception.Message)" -ForegroundColor Red }
+        return $true
+    }
+    Write-Host "unknown command $Cmd (type help)" -ForegroundColor Yellow
+    return $true
+}
+
+if ($Args.Count -gt 0) {
+    $null = Invoke-TtyCommand ($Args -join " ")
+    exit 0
+}
+
+Write-Host "tty-reader v0.4" -ForegroundColor Cyan
+Write-Host "type help for commands, exit to quit" -ForegroundColor DarkGray
 
 while ($true) {
     Write-Host -NoNewline "tty> " -ForegroundColor Green
     $Raw = Read-Host
-    if ([string]::IsNullOrWhiteSpace($Raw)) { continue }
-
-    $Trimmed = $Raw.Trim()
-    $Parts = $Trimmed -split '\s+', 2
-    $Cmd = $Parts[0].ToLower()
-    $Arg = if ($Parts.Count -gt 1) { $Parts[1].Trim() } else { "" }
-
-    if ($Cmd -eq "exit" -or $Cmd -eq "quit") { break }
-    if ($Cmd -eq "clear") { Clear-Host; continue }
-
-    if ($Cmd -eq "help") {
-        $HelpItems = @(
-            @("wiki <topic>",     "wikipedia summary"),
-            @("hn",               "top 5 hacker news stories"),
-            @("open <1-5>",       "open story url from last hn"),
-            @("tr <lang> <text>", "translate english text (e.g. tr es hello)"),
-            @("weather [city]",   "current weather"),
-            @("define <word>",    "dictionary definition"),
-            @("history",          "recent commands"),
-            @("clear",            "clear screen"),
-            @("help",             "show this menu"),
-            @("exit / quit",      "exit")
-        )
-        foreach ($Item in $HelpItems) {
-            Write-Host ("  {0,-19}" -f $Item[0]) -ForegroundColor Cyan -NoNewline
-            Write-Host $Item[1] -ForegroundColor Gray
-        }
-        continue
-    }
-
-    if ($Cmd -eq "history") {
-        if ($History.Count -eq 0) { Write-Host "no history yet." -ForegroundColor DarkGray }
-        else { for ($i = 0; $i -lt $History.Count; $i++) { Write-Host "$($i + 1). $($History[$i])" } }
-        continue
-    }
-
-    $History.Add($Trimmed)
-
-    switch ($Cmd) {
-        "wiki" {
-            if (-not $Arg) { Write-Host "usage: wiki <topic>" -ForegroundColor Yellow; break }
-            $Slug = [uri]::EscapeDataString(($Arg -replace '\s+', '_'))
-            try {
-                $Res = Invoke-RestMethod "https://en.wikipedia.org/api/rest_v1/page/summary/$Slug" -Headers $Headers -TimeoutSec 5
-                Write-Host $Res.title -ForegroundColor Cyan
-                Write-Host $Res.extract
-            } catch {
-                Write-Host "no wiki entry found for '$Arg'." -ForegroundColor Red
-            }
-        }
-        "hn" {
-            try {
-                $Ids = Invoke-RestMethod "https://hacker-news.firebaseio.com/v0/topstories.json" -Headers $Headers -TimeoutSec 5
-                $LastHnUrls = @()
-                for ($i = 0; $i -lt 5 -and $i -lt $Ids.Count; $i++) {
-                    $Story = Invoke-RestMethod "https://hacker-news.firebaseio.com/v0/item/$($Ids[$i]).json" -Headers $Headers -TimeoutSec 5
-                    $Url = if ($Story.url) { $Story.url } else { "https://news.ycombinator.com/item?id=$($Ids[$i])" }
-                    $LastHnUrls += $Url
-                    Write-Host "$($i + 1). $($Story.title)" -NoNewline
-                    Write-Host " ($Url)" -ForegroundColor DarkGray
-                }
-            } catch {
-                Write-Host "failed to fetch hacker news." -ForegroundColor Red
-            }
-        }
-        "open" {
-            $Idx = 0
-            if (-not [int]::TryParse($Arg, [ref]$Idx) -or $Idx -lt 1 -or $Idx -gt $LastHnUrls.Count) {
-                if ($LastHnUrls.Count -eq 0) { Write-Host "run 'hn' first." -ForegroundColor Yellow }
-                else { Write-Host "usage: open <1-$($LastHnUrls.Count)>" -ForegroundColor Yellow }
-                break
-            }
-            $TargetUrl = $LastHnUrls[$Idx - 1]
-            try {
-                if ($IsWindows) { Start-Process $TargetUrl }
-                elseif ($IsMacOS) { & open $TargetUrl 2>$null }
-                elseif ($env:DISPLAY -or $env:WAYLAND_DISPLAY) { & xdg-open $TargetUrl 2>$null }
-                else { Write-Host $TargetUrl -ForegroundColor Cyan; break }
-                Write-Host "opened: $TargetUrl" -ForegroundColor DarkGray
-            } catch { Write-Host $TargetUrl -ForegroundColor Cyan }
-        }
-        "tr" {
-            $TrParts = $Arg -split '\s+', 2
-            if ($TrParts.Count -lt 2 -or [string]::IsNullOrWhiteSpace($TrParts[1])) {
-                Write-Host "usage: tr <lang> <text>" -ForegroundColor Yellow; break
-            }
-            $Lang = $TrParts[0].ToLower()
-            $Text = $TrParts[1].Trim()
-            try {
-                $Q = [uri]::EscapeDataString($Text)
-                $Pair = [uri]::EscapeDataString("en|$Lang")
-                $Res = Invoke-RestMethod "https://api.mymemory.translated.net/get?q=$Q&langpair=$Pair" -Headers $Headers -TimeoutSec 5
-                if ($Res.responseStatus -ne 200 -or -not $Res.responseData.translatedText) {
-                    Write-Host "translation failed." -ForegroundColor Red; break
-                }
-                Write-Host "[$Lang] $($Res.responseData.translatedText)" -ForegroundColor Cyan
-            } catch { Write-Host "translation lookup failed." -ForegroundColor Red }
-        }
-        "weather" {
-            $Loc = if ($Arg) { [uri]::EscapeDataString($Arg) } else { "" }
-            try {
-                $Res = Invoke-RestMethod "https://wttr.in/$Loc`?format=3" -Headers $Headers -TimeoutSec 5
-                Write-Host ($Res.ToString().Trim())
-            } catch { Write-Host "weather lookup failed." -ForegroundColor Red }
-        }
-        "define" {
-            if (-not $Arg) { Write-Host "usage: define <word>" -ForegroundColor Yellow; break }
-            $Slug = [uri]::EscapeDataString($Arg.ToLower())
-            $Word = $Arg; $Pos = $null; $Def = $null
-            try {
-                $Res = Invoke-RestMethod "https://api.dictionaryapi.dev/api/v2/entries/en/$Slug" -Headers $Headers -TimeoutSec 5
-                $Word = $Res[0].word
-                $Pos = $Res[0].meanings[0].partOfSpeech
-                $Def = $Res[0].meanings[0].definitions[0].definition
-            } catch {
-                try {
-                    $Wikt = Invoke-RestMethod "https://en.wiktionary.org/api/rest_v1/page/definition/$Slug" -Headers $Headers -TimeoutSec 5
-                    if ($Wikt.en -and $Wikt.en.Count -gt 0) {
-                        $Pos = $Wikt.en[0].partOfSpeech
-                        $RawDef = $Wikt.en[0].definitions[0].definition
-                        $Def = [System.Net.WebUtility]::HtmlDecode(($RawDef -replace '<[^>]+>', '')).Trim()
-                    }
-                } catch {}
-            }
-            if ($Def) { Write-Host "[$Word] ($Pos) " -ForegroundColor Cyan -NoNewline; Write-Host $Def }
-            else { Write-Host "no definition found for '$Arg'." -ForegroundColor Red }
-        }
-        default { Write-Host "unknown command '$Cmd'. type 'help'." -ForegroundColor Red }
-    }
+    if (-not (Invoke-TtyCommand $Raw)) { break }
 }
