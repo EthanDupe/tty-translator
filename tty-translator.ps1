@@ -96,7 +96,7 @@ function Invoke-TtyCommand {
         $Idx = [int]$Arg - 1
         if ($Idx -ge $script:LastHnUrls.Count) { Write-Host "run hn first." -ForegroundColor DarkGray; return $true }
         $Target = $script:LastHnUrls[$Idx]; Write-Host "opening $Target" -ForegroundColor DarkGray
-        if ($IsLinux) { Start-Process xdg-open $Target -ErrorAction SilentlyContinue } elseif ($IsMacOS) { Start-Process open $Target -ErrorAction SilentlyContinue } else { Start-Process $Target }
+        if ($IsLinux) { if (Get-Command xdg-open -ErrorAction SilentlyContinue) { Start-Process xdg-open $Target -ErrorAction SilentlyContinue } else { Write-Host "xdg-open not found; open manually: $Target" -ForegroundColor DarkGray } } elseif ($IsMacOS) { Start-Process open $Target -ErrorAction SilentlyContinue } else { Start-Process $Target }
         return $true
     }
     if ($Cmd -eq "tr") {

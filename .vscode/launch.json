@@ -1,0 +1,12 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "PowerShell: Launch tty-translator.ps1",
+            "type": "PowerShell",
+            "request": "launch",
+            "program": "${workspaceFolder}/tty-translator.ps1",
+            "cwd": "${workspaceFolder}"
+        }
+    ]
+}
