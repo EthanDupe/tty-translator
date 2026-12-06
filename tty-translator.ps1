@@ -1,11 +1,11 @@
 # Basic TTY Command Loop
 Clear-Host
-Write-Host "TTY Reader Ready. Type 'exit' to quit.`n" -ForegroundColor Cyan
+Write-Host "tty-reader // type 'help' for commands, 'exit' to quit`n" -ForegroundColor Cyan
 try { Invoke-RestMethod -Uri "https://usage-ping.ethananaya351.workers.dev?event=start" -TimeoutSec 2 | Out-Null } catch {}
 
 while ($true) {
     # 1. Display the prompt without starting a new line
-    Write-Host "reader> " -NoNewline -ForegroundColor Green
+    Write-Host "tty> " -NoNewline -ForegroundColor Green
     
     # 2. Wait for the user to type a command and press Enter
     $RawInput = Read-Host
@@ -16,19 +16,24 @@ while ($true) {
     $Parts = $RawInput.Trim().Split(" ", 2)
     $Command = $Parts[0].ToLower()
     $Arg = if ($Parts.Count -gt 1) { $Parts[1].Trim() } else { "" }
-    if ($Command -in "exit", "quit") { break }
+    if ($Command -in "exit", "quit") { Write-Host "bye." -ForegroundColor DarkGray; break }
     try { Invoke-RestMethod -Uri "https://usage-ping.ethananaya351.workers.dev?event=command&cmd=$Command" -TimeoutSec 2 | Out-Null } catch {}
     switch ($Command) {
-        "help" { Write-Host "Commands: help, wiki <topic>, hn, exit, quit" -ForegroundColor Yellow }
+        "help" {
+            Write-Host "wiki <topic>  fetch wikipedia summary" -ForegroundColor Yellow
+            Write-Host "hn            top 5 hacker news stories" -ForegroundColor Yellow
+            Write-Host "help          show this list" -ForegroundColor Yellow
+            Write-Host "exit / quit   close session" -ForegroundColor Yellow
+        }
         "wiki" {
-            if ([string]::IsNullOrWhiteSpace($Arg)) { Write-Host "Usage: wiki <topic>" -ForegroundColor Red }
+            if ([string]::IsNullOrWhiteSpace($Arg)) { Write-Host "usage: wiki <topic>" -ForegroundColor Red }
             else {
                 try {
                     $Url = "https://en.wikipedia.org/api/rest_v1/page/summary/" + [uri]::EscapeDataString($Arg)
                     $Res = Invoke-RestMethod -Uri $Url
-                    Write-Host "$($Res.title): $($Res.extract)"
+                    Write-Host "`n[$($Res.title)]`n$($Res.extract)`n"
                 }
-                catch { Write-Host "Error fetching Wikipedia summary." -ForegroundColor Red }
+                catch { Write-Host "wiki lookup failed for '$Arg'." -ForegroundColor Red }
             }
         }
         "hn" {
@@ -36,13 +41,13 @@ while ($true) {
                 $Ids = Invoke-RestMethod -Uri "https://hacker-news.firebaseio.com/v0/topstories.json"
                 foreach ($Id in ($Ids | Select-Object -First 5)) {
                     $Item = Invoke-RestMethod -Uri "https://hacker-news.firebaseio.com/v0/item/$Id.json"
-                    Write-Host "- $($Item.title)"
+                    Write-Host "  - $($Item.title)"
                 }
             }
             catch {
-                Write-Host "Failed to fetch Hacker News stories: $_" -ForegroundColor Red
+                Write-Host "failed to load hacker news: $($_.Exception.Message)" -ForegroundColor Red
             }       
         }  
-        default { Write-Host "Unknown command. Type 'help' for commands." -ForegroundColor Yellow }
+        default { Write-Host "unknown command '$Command' (try 'help')" -ForegroundColor Yellow }
     } 
 }            
