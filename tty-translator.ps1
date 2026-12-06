@@ -12,7 +12,7 @@ $LastOutput = ""
 if (Test-Path $HistoryFile) {
     Get-Content -Path $HistoryFile -ErrorAction SilentlyContinue | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Last 50 | ForEach-Object { $History.Add($_) }
 }
-$script:CurrentVersion = "1.0.0"
+$script:CurrentVersion = "1.1.0"
 $script:RepoSlug = "EthanDupe/tty-translator"
 
 function Convert-ToNormalizedVersion {
@@ -79,6 +79,10 @@ function Invoke-TtyCommand {
     }
     $Parts = $Trimmed -split "\s+", 2
     $Cmd = $Parts[0].ToLower()
+    $SafeCmd = [uri]::EscapeDataString($Cmd)
+try {
+    Invoke-RestMethod -Uri "https://usage-ping.ethananaya351.workers.dev/?event=command&cmd=$SafeCmd" -TimeoutSec 2 | Out-Null
+} catch {}
     $Arg = if ($Parts.Count -gt 1) { $Parts[1].Trim() } else { "" }
     if ($Cmd -eq "exit" -or $Cmd -eq "quit") { return $false }
     if ($Cmd -eq "clear") { Clear-Host; return $true }
@@ -205,6 +209,9 @@ if ($Args.Count -gt 0) {
 
 Write-Host "tty-reader v1.0.0" -ForegroundColor Cyan
 Write-Host "type help for commands, exit to quit" -ForegroundColor DarkGray
+try {
+    Invoke-RestMethod -Uri "https://usage-ping.ethananaya351.workers.dev/?event=start" -TimeoutSec 2 | Out-Null
+} catch {}
 
 while ($true) {
     Write-Host -NoNewline "tty> " -ForegroundColor Green
