@@ -151,7 +151,7 @@ if ($Args.Count -gt 0) {
     exit 0
 }
 
-Write-Host "tty-reader v0.4" -ForegroundColor Cyan
+Write-Host "tty-reader v1.0.0" -ForegroundColor Cyan
 Write-Host "type help for commands, exit to quit" -ForegroundColor DarkGray
 
 while ($true) {
