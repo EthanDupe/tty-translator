@@ -1,0 +1,48 @@
+name: Release tty-reader
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify script exists
+        run: test -f tty-translator.ps1
+
+      - name: Build release notes
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          cat <<EOF > release_notes.md
+          Release \`${TAG_NAME}\` of **tty-reader**.
+
+          ### Install
+          \`\`\`bash
+          curl -fsSL "https://raw.githubusercontent.com/${REPO_SLUG}/main/tty-translator.ps1" -o tty-translator.ps1
+          \`\`\`
+
+          ### Run
+          \`\`\`powershell
+          pwsh -NoProfile -File ./tty-translator.ps1
+          \`\`\`
+          EOF
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: tty-reader ${{ github.ref_name }}
+          body_path: release_notes.md
+          files: tty-translator.ps1
+          draft: false
+          prerelease: false
