@@ -12,7 +12,57 @@ $LastOutput = ""
 if (Test-Path $HistoryFile) {
     Get-Content -Path $HistoryFile -ErrorAction SilentlyContinue | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Last 50 | ForEach-Object { $History.Add($_) }
 }
+$script:CurrentVersion = "1.0.0"
+$script:RepoSlug = "EthanDupe/tty-translator"
 
+function Convert-ToNormalizedVersion {
+    param([string]$TagText)
+    if ([string]::IsNullOrWhiteSpace($TagText)) { return $null }
+    $Clean = ($TagText.Trim() -replace '^v', '') -replace '-.*$', ''
+    $Parsed = $null
+    if ([version]::TryParse($Clean, [ref]$Parsed)) {
+        return $Parsed
+    }
+    return $null
+}
+
+function Invoke-UpdateCheck {
+    param([switch]$QuietIfUpToDate)
+    $ApiUri = "https://api.github.com/repos/$($script:RepoSlug)/releases/latest"
+    $Headers = @{
+        "User-Agent" = "tty-reader/$($script:CurrentVersion)"
+        "Accept"     = "application/vnd.github+json"
+    }
+    try {
+        $Release = Invoke-RestMethod -Uri $ApiUri -Headers $Headers
+        $LatestTag = [string]$Release.tag_name
+        $LatestVer = Convert-ToNormalizedVersion -TagText $LatestTag
+        $CurrentVer = Convert-ToNormalizedVersion -TagText $script:CurrentVersion
+        if ($LatestVer -and $CurrentVer) {
+            if ($LatestVer -gt $CurrentVer) {
+
+        $Msg = "update available: v$CurrentVer -> $LatestTag ($($Release.html_url))"
+                $script:LastOutput = $Msg
+                Write-Host $Msg -ForegroundColor Cyan
+                Write-Host "install: curl -fsSL `"https://raw.githubusercontent.com/$($script:RepoSlug)/main/tty-translator.ps1`" -o tty-translator.ps1" -ForegroundColor DarkGray
+                return
+            }
+            if (-not $QuietIfUpToDate) {
+                $Msg = "up to date (v$CurrentVer, latest: $LatestTag)"
+                $script:LastOutput = $Msg
+                Write-Host $Msg -ForegroundColor Green
+            }
+        } else {
+            $Msg = "latest release tag: $LatestTag ($($Release.html_url))"
+            $script:LastOutput = $Msg
+            Write-Host $Msg -ForegroundColor Cyan
+        }
+    } catch {
+        if (-not $QuietIfUpToDate) {
+            Write-Host "update check failed: $($_.Exception.Message)" -ForegroundColor Red
+        }
+    }
+}
 function Save-History {
     if ($History.Count -gt 50) { $History.RemoveRange(0, $History.Count - 50) }
     Set-Content -Path $HistoryFile -Value $History -ErrorAction SilentlyContinue
@@ -32,6 +82,7 @@ function Invoke-TtyCommand {
     $Arg = if ($Parts.Count -gt 1) { $Parts[1].Trim() } else { "" }
     if ($Cmd -eq "exit" -or $Cmd -eq "quit") { return $false }
     if ($Cmd -eq "clear") { Clear-Host; return $true }
+    if ($Cmd -eq "update") { Invoke-UpdateCheck; return $true }
     if ($Cmd -eq "help") {
         $HelpItems = @(
             @("wiki <topic>",          "wikipedia summary"),
@@ -44,7 +95,8 @@ function Invoke-TtyCommand {
             @("copy",                  "copy last output to clipboard"),
             @("!!",                    "repeat last command"),
             @("history [clear]",       "show or clear command history"),
-            @("clear / exit",          "clear screen / quit")
+            @("clear / exit",          "clear screen / quit"),
+            @("update",                "check for a newer release from Github")
         )
         foreach ($Item in $HelpItems) {
             Write-Host ("  {0,-24} " -f $Item[0]) -NoNewline -ForegroundColor Yellow
